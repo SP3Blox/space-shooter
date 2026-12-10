@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Space Shooter - Galactic Defense</title>
+  <meta name="description" content="Advanced space shooter with power-ups, bosses, and wave progression">
+  <meta name="author" content="Space Shooter Project">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Inter:wght@300;400;600&display=swap">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg: #0a0a12;
+      --bg-secondary: #1a1a24;
+      --fg: #e0e8f0;
+      --muted: #6a768a;
+      --accent: #00d4aa;
+      --accent-glow: rgba(0, 212, 170, 0.4);
+      --danger: #ff4757;
+      --warning: #ffa502;
+      --primary: #00d4aa;
+      --card: #161620;
+      --border: #2a3a4a;
+    }
+
+    html, body { height: 100%; overflow: hidden; font-family: 'Inter', sans-serif; }
+
+    #game { display: block; width: 100vw; height: 100vh; background: var(--bg); position: relative; }
+
+    #hud {
+      position: fixed; top: 12px; left: 16px; right: 16px;
+      display: flex; justify-content: space-between; align-items: flex-start;
+      gap: 24px; pointer-events: none;
+      font-family: 'Orbitron', monospace;
+    }
+    #hud > div { flex: 1; }
+    .hud-label { color: var(--muted); text-transform: uppercase; letter-spacing: 2px; font-size: 10px; margin-bottom: 4px; }
+    .hud-value { color: var(--fg); font-size: 20px; }
+    #score .hud-value { color: var(--accent); }
+    #lives .hud-value { color: var(--danger); }
+    #level .hud-value { color: var(--warning); }
+
+    #overlay {
+      position: fixed; inset: 0;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 28px; background: rgba(10, 10, 18, 0.92);
+      backdrop-filter: blur(8px); text-align: center; padding: 40px 24px;
+      transition: opacity 0.3s ease; opacity: 1;
+    }
+    #overlay.hidden { opacity: 0; pointer-events: none; }
+
+    #overlay h1 { margin: 0; font-size: clamp(40px, 8vw, 80px); letter-spacing: 6px; color: var(--accent);
+      text-shadow: 0 0 40px var(--accent-glow), 0 0 80px var(--accent-glow); }
+    #overlay p { margin: 0; color: var(--muted); max-width: 500px; line-height: 1.6; font-size: 16px; }
+    #overlay button {
+      margin-top: 16px; padding: 16px 48px; font-family: 'Orbitron', monospace;
+      font-size: 16px; font-weight: 700; letter-spacing: 3px;
+      border: 2px solid var(--accent); background: transparent; color: var(--accent);
+      cursor: pointer; transition: all 0.2s ease; border-radius: 4px;
+    }
+    #overlay button:hover, #overlay button:active { background: var(--accent); color: var(--bg); }
+    #overlay button:focus-visible { outline: 2px solid var(--fg); outline-offset: 4px; }
+
+    #top-bar {
+      position: fixed; top: 0; left: 0; right: 0;
+      padding: 12px 24px; background: rgba(10, 10, 18, 0.8);
+      backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); z-index: 100;
+    }
+    #top-bar .title { font-family: 'Orbitron', monospace; font-size: 18px; letter-spacing: 4px; color: var(--accent); }
+    #top-bar .version { font-size: 12px; color: var(--muted); margin-left: auto; }
+
+    @media (max-width: 600px) {
+      #hud { top: 8px; left: 8px; right: 8px; flex-direction: column; gap: 12px; }
+      #overlay h1 { font-size: clamp(32px, 9vw, 72px); }
+    }
+  </style>
+</head>
+<body>
+  <div id="top-bar">
+    <span class="title">SPACE SHOOTER</span>
+    <span class="version">v2.0 — Galactic Defense</span>
+  </div>
+
+  <canvas id="game"></canvas>
+
+  <div id="hud">
+    <div><div class="hud-label">SCORE</div><div class="hud-value" id="score">0</div></div>
+    <div><div class="hud-label">LIVES</div><div class="hud-value" id="lives">3</div></div>
+    <div><div class="hud-label">LEVEL</div><div class="hud-value" id="level">1</div></div>
+  </div>
+
+  <div id="overlay">
+    <h1 id="title">SPACE SHOOTER</h1>
+    <p id="message">Arrow keys or WASD to move. Space to fire.</p>
+    <button id="startBtn">START GAME</button>
+  </div>
+
+  <script>
+(() => {
+  "use strict";
+
+  // ============= CONFIG =============
+  const CONFIG = {
+    playerSpeed: 480,
+    bulletSpeed: -650,
+    shootCooldown: 180,
+    enemySpawnMin: 0.25,
+    enemySpawnMax: 0.8,
+    powerUpChance: 0.02,
+    invulnDuration: 1800,
+    waveKillTarget: 15,
+    powerUpDurations: {
+      spread: 15000,
+      rapid: 10000,
+      life: 0
+    }
+  };
+
+  // ============= ELEMENTS =============
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d"));
+  const overlay = document.getElementById("overlay");
+  const startBtn = document.getElementById("startBtn");
+  const titleEl = document.getElementById("title");
+  const msgEl = document.getElementById("message");
+  const scoreEl = document.getElementById("score");
+  const livesEl = document.getElementById("lives");
+  const levelEl = document.getElementById("level");
+
+  // ============= RESIZE & STATE =============
+  let W = 0, H = 0;
+  const dpr = window.devicePixelRatio || 1;
+
+  function resize() {
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (player) {
+      player.x = Math.min(Math.max(player.x, player.w / 2), W - player.w / 2);
+      player.y = H - 60;
+    }
+  }
+
+  // ============= INPUT =============
+  const keys = {};
+  const input = { left: false, right: false, fire: false, touchX: null };
+
+  window.addEventListener("keydown", (e) => {
+    keys[e.key] = true;
+    if (e.key === " " || e.key.startsWith("Arrow")) e.preventDefault();
+    if (e.key === "Enter" || e.key === " ") {
+      if (overlay.classList.contains("hidden") === false && state !== "playing") start();
+    }
+  });
+  window.addEventListener("keyup", (e) => { keys[e.key] = false; });
+
+  // Touch controls
+  canvas.addEventListener("touchstart", (e) => {
+    e.preventDefault();
+    input.touchX = e.touches[0].clientX;
+    input.fire = true;
+  }, { passive: false });
+  canvas.addEventListener("touchmove", (e) => {
+    e.preventDefault();
+    input.touchX = e.touches[0].clientX;
+  }, { passive: false });
+  canvas.addEventListener("touchend", () => {
+    input.touchX = null;
+    input.fire = false;
+  });
+
+  window.addEventListener("blur", () => {
+    keys.length = 0;
+    Object.keys(keys).forEach(k => keys[k] = false);
+  });
+
+  // ============= GAME STATE =============
+  let state = "menu"; // menu | playing | over
+  let score = 0;
+  let lives = 3;
+  let wave = 1;
+  let waveKills = 0;
+  let lastShot = 0;
+  let lastEnemyShot = 0;
+  let spawnTimer = 0;
+  let invulnUntil = 0;
+  let powerUps = [];
+
+  // ============= PLAYER =============
+  const player = {
+    w: 52,
+    h: 44,
+    speed: CONFIG.playerSpeed,
+    x: 0,
+    y: 0,
+    spread: 1,
+    rapidFire: false,
+    rapidUntil: 0
+  };
+
+  // ============= GAME OBJECTS =============
+  const bullets = [];
+  const enemyBullets = [];
+  const enemies = [];
+  const particles = [];
+  const powerUpTemplates = [
+    { type: "spread", color: "#00d4aa", points: 0, spawnChance: 0.3 },
+    { type: "rapid", color: "#ffa502", points: 0, spawnChance: 0.3 },
+    { type: "life", color: "#00ffcc", points: 0, spawnChance: 0.1 }
+  ];
+
+  // Stars background
+  let stars = [];
+  function makeStars() {
+    const n = Math.max(50, Math.floor((W * H) / 4000));
+    stars = [];
+    for (let i = 0; i < n; i++) {
+      stars.push({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        s: 0.5 + Math.random() * 2,
+        v: 30 + Math.random() * 70,
+        fy: 0.5 + Math.random() * 1
+      });
+    }
+  }
+
+  // ============= ENEMY TEMPLATES =============
+  const ENEMY_TYPES = [
+    { name: "scout", w: 28, h: 22, hp: 1, speed: 85, points: 10, color: "#ff5c7a", shootChance: 0.01, spawnWeight: 1 },
+    { name: "fighter", w: 44, h: 36, hp: 2, speed: 120, points: 25, color: "#ffb347", shootChance: 0.05, spawnWeight: 1 },
+    { name: "raider", w: 52, h: 44, hp: 3, speed: 95, points: 45, color: "#ff6b6b", shootChance: 0.08, spawnWeight: 1 },
+    { name: "brute", w: 72, h: 56, hp: 8, speed: 65, points: 80, color: "#e64553", shootChance: 0.03, spawnWeight: 1 },
+    { name: "hunter", w: 38, h: 34, hp: 2, speed: 130, points: 50, color: "#ff8c42", shootChance: 0.12, spawnWeight: 1 },
+    { name: "support", w: 40, h: 32, hp: 1, speed: 70, points: 30, color: "#784ba0", shootChance: 0.02, spawnWeight: 1, support: true }
+  ];
+
+  // ============= SPAWN & EXPLOSION =============
+  function spawnEnemy() {
+    const roll = Math.random();
+    let type = ENEMY_TYPES[0];
+    let cumulative = 0;
+    for (const et of ENEMY_TYPES) {
+      cumulative += et.spawnWeight;
+      if (roll * cumulative < 1) {
+        type = et;
+        break;
+      }
+    }
+    const margin = type.w / 2 + 10;
+    const enemy = {
+      ...type,
+      x: margin + Math.random() * (W - margin * 2),
+      y: -type.h,
+      maxHp: type.hp,
+      hp: type.hp,
+      phase: Math.random() * Math.PI * 2,
+      baseX: 0,
+      spawnWave: wave,
+      support: type.support || false
+    };
+    enemy.baseX = enemy.x;
+    enemies.push(enemy);
+  }
+
+  function explode(x, y, color, count = 20) {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const s = 30 + Math.random() * 150;
+      particles.push({
+        x, y,
+        vx: Math.cos(a) * s,
+        vy: Math.sin(a) * s,
+        life: 0.6 + Math.random() * 0.5,
+        age: 0,
+        color: color || "#ffffff",
+        emit: true
+      });
+    }
+  }
+
+  function spawnPowerUp(x, y) {
+    if (Math.random() > CONFIG.powerUpChance) return;
+    let r = Math.random();
+    let cumulative = 0;
+    for (const t of powerUpTemplates) {
+      cumulative += t.spawnChance;
+      if (r < cumulative) {
+        // Use the template that matches the cumulative range
+        break;
+      }
+    }
+    // Pick based on weighted random
+    const sorted = [...powerUpTemplates];
+    sorted.sort((a, b) => b.spawnChance - a.spawnChance);
+    let selected = sorted[0];
+    let cum = 0;
+    for (const t of sorted) {
+      cum += t.spawnChance;
+      if (r < cum) { selected = t; break; }
+    }
+    powerUps.push({
+      ...selected,
+      x: x - selected.w / 2,
+      y: y - selected.h / 2,
+      age: 0
+    });
+  }
+
+  // ============= POWER-UP =============
+  function applyPowerUp(type) {
+    if (type === "spread") {
+      player.spread = Math.min(3, player.spread + 1);
+      player.spreadUntil = Date.now() + CONFIG.powerUpDurations.spread;
+    } else if (type === "rapid") {
+      player.rapidFire = true;
+      player.rapidUntil = Date.now() + CONFIG.powerUpDurations.rapid;
+    } else if (type === "life") {
+      if (lives < 5) lives++;
+    }
+  }
+
+  // ============= DRAWING =============
+  function drawShip(x, y, w, h, color, flip = false) {
+    ctx.save();
+    ctx.translate(x, y);
+    if (flip) ctx.scale(1, -1);
+    ctx.fillStyle = color;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 14;
+    ctx.beginPath();
+    ctx.moveTo(0, -h / 2);
+    ctx.lineTo(w / 2, h / 2);
+    ctx.lineTo(0, h / 4);
+    ctx.lineTo(-w / 2, h / 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawStar(s) {
+    ctx.fillStyle = `rgba(255, 255, 255, ${0.4 + s.s / 5})`;
+    ctx.globalAlpha = 0.6;
+    ctx.fillRect(s.x, s.y, s.s, s.s);
+    ctx.globalAlpha = 1;
+  }
+
+  function drawPowerUp(p) {
+    ctx.save();
+    ctx.translate(p.x + p.w / 2, p.y + p.h / 2);
+    const t = p.age / 0.5;
+    ctx.globalAlpha = Math.min(1, 1 - t * t);
+    ctx.fillStyle = p.color;
+    ctx.shadowColor = p.color;
+    ctx.shadowBlur = 10;
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.max(2, Math.min(p.w, p.h) / 2 - 2), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // ============= UPDATE =============
+  function update(dt, now) {
+    // Stars
+    stars.forEach(s => {
+      s.y += s.v * dt;
+      if (s.y > H) { s.y = 0; s.x = Math.random() * W; }
+    });
+
+    if (state !== "playing") return;
+
+    // Player input
+    let dir = 0;
+    if (keys.ArrowLeft || keys.a || keys.A || input.left) dir -= 1;
+    if (keys.ArrowRight || keys.d || keys.D || input.right) dir += 1;
+
+    // Touch steering
+    if (input.touchX !== null) {
+      const diff = input.touchX - player.x;
+      dir = Math.abs(diff) > 5 ? Math.sign(diff) : 0;
+    }
+    player.x += dir * player.speed * dt;
+    player.x = Math.min(Math.max(player.x, player.w / 2), W - player.w / 2);
+
+    // Power-up timers
+    if (player.spreadUntil && now >= player.spreadUntil) {
+      player.spread = 1;
+      player.spreadUntil = 0;
+    }
+    if (player.rapidUntil && now >= player.rapidUntil) {
+      player.rapidFire = false;
+      player.rapidUntil = 0;
+    }
+
+    // Shooting
+    if (input.fire || keys[" "] || keys.Spacebar) {
+      const shootRate = player.rapidFire ? 80 : CONFIG.shootCooldown;
+      if (now - lastShot >= shootRate) {
+        lastShot = now;
+        const spread = player.spread;
+        const startAngle = (4 - spread) * Math.PI / 8;
+        for (let i = 0; i < spread; i++) {
+          const angle = startAngle + i * Math.PI / (spread - 1 || 1);
+          const vx = Math.sin(angle) * 200;
+          const vy = Math.cos(angle) * CONFIG.bulletSpeed;
+          bullets.push({ x: player.x, y: player.y - 22, vx, vy, w: 6, h: 18 });
+        }
+      }
+    }
+
+    // Move bullets
+    bullets.forEach(b => { b.x += b.vx * dt; b.y += b.vy * dt; });
+    bullets.filter(b => b.y > -30 && b.y < H + 30);
+
+    // Spawn enemies
+    const spawnEvery = Math.max(CONFIG.enemySpawnMin, CONFIG.enemySpawnMax - wave * 0.05);
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) {
+      spawnEnemy();
+      spawnTimer = spawnEvery * (0.5 + Math.random() * 0.5);
+    }
+
+    // Move enemies & shooting
+    enemies.forEach((e, ei) => {
+      e.y += e.speed * dt * (1 + wave * 0.03);
+      e.phase += dt * 1.5;
+      e.x = e.baseX + Math.sin(e.phase) * Math.max(0, 30 - e.y / H * 30);
+
+      if (e.shootChance > 0 && Math.random() < e.shootChance * dt * 0.4) {
+        enemyBullets.push({
+          x: e.x, y: e.y + e.h / 2,
+          vx: (Math.random() - 0.5) * 80,
+          vy: 260 + wave * 10, w: 5, h: 12, enemyId: ei
+        });
+      }
+      if (e.support && e.hp < e.maxHp && e.y > H * 0.3) {
+        e.hp = Math.min(e.maxHp, e.hp + dt * 0.3);
+      }
+    });
+    enemies = enemies.filter(e => e.hp > 0 && e.y < H + 80);
+
+    // Bullet vs enemy collisions
+    bullets.forEach(b => {
+      for (const e of enemies) {
+        if (e.hp <= 0) continue;
+        const dx = Math.abs(b.x - e.x);
+        const dy = Math.abs(b.y - e.y);
+        if (dx < e.w / 2 + b.w / 2 && dy < e.h / 2 + b.h / 2) {
+          e.hp -= 1;
+          b.marked = true;
+          if (e.hp <= 0) {
+            score += e.points;
+            waveKills++;
+            explode(e.x, e.y, e.color, 22);
+            spawnPowerUp(e.x, e.y);
+            if (waveKills >= CONFIG.waveKillTarget) {
+              waveKills = 0;
+              wave++;
+              showMessage(`WAVE ${wave}`, 2000);
+            }
+          } else {
+            explode(b.x, b.y, "#ffffff", 6);
+          }
+          break;
+        }
+      }
+    });
+    bullets.filter(b => !b.marked);
+
+    // Enemy bullets
+    enemyBullets.forEach(b => { b.x += b.vx * dt; b.y += b.vy * dt; });
+    enemyBullets = enemyBullets.filter(b => b.y < H + 30 && b.y > -30);
+
+    // Player damage
+    const invulnerable = now < invulnUntil;
+    const hitPlayer = (x, y, w, h) =>
+      Math.abs(x - player.x) < (player.w / 2 + w / 2) * 0.9 &&
+      Math.abs(y - player.y) < (player.h / 2 + h / 2) * 0.9;
+
+    if (!invulnerable) {
+      for (const b of enemyBullets) {
+        if (hitPlayer(b.x, b.y, b.w, b.h)) {
+          loseLife(now);
+          enemyBullets = enemyBullets.filter(eb => !hitPlayer(eb.x, eb.y, eb.w, eb.h));
+          break;
+        }
+      }
+    }
+    if (!invulnerable) {
+      for (const e of enemies) {
+        if (hitPlayer(e.x, e.y, e.w, e.h)) {
+          loseLife(now);
+          break;
+        }
+      }
+    }
+
+    // Move power-ups
+    powerUps.forEach(p => { p.age += dt; p.y += dt * 50; });
+    powerUps = powerUps.filter(p => p.age < 5 && p.y < H);
+
+    // Power-up collection
+    powerUps.forEach(p => {
+      if (Math.abs(p.x + p.w / 2 - player.x) < (player.w / 2 + p.w / 2) * 0.8 &&
+          Math.abs(p.y + p.h / 2 - player.y) < (player.h / 2 + p.h / 2) * 0.8) {
+        applyPowerUp(p.type);
+        explode(p.x + p.w / 2, p.y + p.h / 2, p.color, 12);
+        powerUps = powerUps.filter(q => q !== p);
+      }
+    });
+
+    // Update HUD
+    scoreEl.textContent = score;
+    livesEl.textContent = "♥".repeat(Math.max(0, lives));
+    levelEl.textContent = `WAVE ${wave}`;
+
+    // Particles
+    particles.forEach(p => { p.x += p.vx * dt; p.y += p.vy * dt; p.age += dt; });
+    particles.filter(p => p.age < p.life);
+  }
+
+  function loseLife(now) {
+    lives--;
+    explode(player.x, player.y, "#00d4aa", 35);
+    invulnUntil = now + CONFIG.invulnDuration;
+    if (lives <= 0) { lives = 0; gameOver(); }
+    updateHUD();
+  }
+
+  function showMessage(text, duration = 1500) {
+    msgEl.textContent = text;
+    levelEl.textContent = text;
+    clearTimeout(showMessage.timer);
+    showMessage.timer = setTimeout(updateHUD, duration);
+  }
+
+  function updateHUD() {
+    scoreEl.textContent = score;
+    livesEl.textContent = "♥".repeat(Math.max(0, lives));
+    levelEl.textContent = `WAVE ${wave}`;
+  }
+
+  function gameOver() {
+    state = "over";
+    titleEl.textContent = "GAME OVER";
+    msgEl.textContent = `Final Score: ${score} | Reached Wave ${wave}`;
+    startBtn.textContent = "PLAY AGAIN";
+    overlay.classList.remove("hidden");
+  }
+
+  // ============= UI =============
+  function start() {
+    if (!player) resetGame();
+    if (state === "over") resetGame();
+    state = "playing";
+    enemies = [];
+    enemyBullets = [];
+    powerUps = [];
+    spawnTimer = 0.5;
+    overlay.classList.add("hidden");
+    updateHUD();
+  }
+
+  startBtn.addEventListener("click", start);
+  window.addEventListener("resize", () => { resize(); makeStars(); });
+
+  // ============= INIT =============
+  resize();
+  makeStars();
+  resetGame();
+  state = "menu";
+  overlay.classList.remove("hidden");
+  requestAnimationFrame((t) => { last = t; requestAnimationFrame(frame); });
+})();
+  </script>
+</body>
+</html>
